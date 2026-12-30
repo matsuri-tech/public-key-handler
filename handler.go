@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -35,18 +36,41 @@ func NewPublicKeyHandler() PublicKeyHandler {
 	}
 }
 
-func (handler PublicKeyHandler) GetRSAPublicKeyMapFromJWKEndpoint(endpoint string) (RSAPublicKeyMap, error) {
+// fetchJSON decodes the JSON body of a successful (2xx) response from endpoint into dest.
+func (handler PublicKeyHandler) fetchJSON(endpoint string, dest any) error {
 	response, err := handler.httpClient.Get(endpoint)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		return fmt.Errorf("failed to fetch JWKs from %s: unexpected status %s", endpoint, response.Status)
 	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
+		return fmt.Errorf("failed to read JWKs from %s: %w", endpoint, err)
+	}
+	if err := json.Unmarshal(body, dest); err != nil {
+		return fmt.Errorf("failed to decode JWKs from %s: %w", endpoint, err)
+	}
+	return nil
+}
+
+func noKeysError(endpoint string) error {
+	return fmt.Errorf("no keys in the JWKs response from %s", endpoint)
+}
+
+// GetRSAPublicKeyMapFromJWKEndpoint fetches the JWKs from endpoint and returns them keyed by key ID.
+// It returns an error if the response status is not 2xx or if the response contains no keys,
+// so a nil error guarantees a non-empty map.
+func (handler PublicKeyHandler) GetRSAPublicKeyMapFromJWKEndpoint(endpoint string) (RSAPublicKeyMap, error) {
+	var jwkResponse RSAJWKResponse
+	if err := handler.fetchJSON(endpoint, &jwkResponse); err != nil {
 		return nil, err
 	}
-	var jwkResponse RSAJWKResponse
-	if err := json.Unmarshal(body, &jwkResponse); err != nil {
-		return nil, err
+	if len(jwkResponse.JWKs) == 0 {
+		return nil, noKeysError(endpoint)
 	}
 	return handler.getRSAPublicKeyMapFromJWKs(jwkResponse.JWKs)
 }
@@ -103,18 +127,16 @@ func decodeStringToBytes(str string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(str)
 }
 
+// GetECDSAPublicKeyMapFromJWKEndpoint fetches the JWKs from endpoint and returns them keyed by key ID.
+// It returns an error if the response status is not 2xx or if the response contains no keys,
+// so a nil error guarantees a non-empty map.
 func (handler PublicKeyHandler) GetECDSAPublicKeyMapFromJWKEndpoint(endpoint string) (ECDSAPublicKeyMap, error) {
-	response, err := handler.httpClient.Get(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, err
-	}
 	var jwkResponse ECDSAJWKResponse
-	if err := json.Unmarshal(body, &jwkResponse); err != nil {
+	if err := handler.fetchJSON(endpoint, &jwkResponse); err != nil {
 		return nil, err
+	}
+	if len(jwkResponse.JWKs) == 0 {
+		return nil, noKeysError(endpoint)
 	}
 	return handler.getECDSAPublicKeyMapFromJWKs(jwkResponse.JWKs)
 }
